@@ -436,7 +436,7 @@ class Registry:
             try:
                 with self.path.open("rb") as fh:
                     self._types = parse(tomllib.load(fh))
-            except (tomllib.TOMLDecodeError, RegistryError, OSError) as exc:
+            except (RegistryError, ValueError, TypeError, AttributeError, OSError) as exc:  # ValueError covers TOMLDecodeError
                 if not self._types:
                     raise
                 # Remember the bad mtime so the poll does not re-parse (and

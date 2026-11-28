@@ -143,7 +143,7 @@ def _rollback_run(fail: str) -> list[str]:
     p = object.__new__(app.Panel)
     cli = SimpleNamespace(installed=True, default_mode=None, hooks=False, label="x", command="x")
     p.registry = SimpleNamespace(launch_argv=lambda *a, **k: ["true"], get=lambda c: cli)
-    p._pane_env = lambda s: {}
+    p._pane_env = lambda _s: {}
     p._hooks_argv = lambda c: []
     p.store = SimpleNamespace(add_session=boom if fail == "store" else None)
     try:
@@ -424,12 +424,13 @@ def check_registry_bad_edit_keeps_last_good() -> bool:
     real_load = registry.tomllib.load
     registry.tomllib.load = lambda fh: loads.append(1) or real_load(fh)
     try:
-        for bad, stamp in (("[cli.broken", 1_000), ("cli = 5", 2_000)):
+        bad_edits = (("[cli.broken", 1_000), ("cli = 5", 2_000), ('[cli.x]\nlabel = "X"\ncommand = "true"\nusage = 5\n', 2_500))
+        for bad, stamp in bad_edits:
             path.write_text(bad)
             os.utime(path, (stamp, stamp))
             if len(reg.types()) != good or len(reg.types()) != good:
                 return False
-        reparsed = len(loads) != 2  # one parse per bad edit, not one per poll
+        reparsed = len(loads) != len(bad_edits)  # one parse per bad edit, not one per poll
         path.write_text('[cli.one]\nlabel = "One"\ncommand = "true"\n')
         os.utime(path, (3_000, 3_000))
         reloaded = list(reg.types()) == ["one"]
@@ -452,7 +453,7 @@ def check_auto_resume_bad_timestamp() -> bool:
     panel = SimpleNamespace(
         store=SimpleNamespace(folders=[SimpleNamespace(id="f", auto_resume=True)], sessions=[mk("a"), mk("b")]),
         registry=SimpleNamespace(types=lambda: {"c": cli}),
-        session_state=lambda s: "idle", _limit_at={})
+        session_state=lambda _s: "idle", _limit_at={})
     reads = iter([{"windows": [{"percent": 100, "resets_at": "garbage"}]},
                   {"windows": [{"percent": 100, "resets_at": "2999-01-01T00:00:00+00:00"}]}])
     saved = (tmux.capture, attention.limited_text, usage.read, tmux.send_text)
