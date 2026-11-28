@@ -431,11 +431,17 @@ class Registry:
             raise RegistryError(f"cannot read {self.path}: {exc}") from exc
 
         if mtime != self._mtime:
-            with self.path.open("rb") as fh:
-                data = tomllib.load(fh)
             # Only adopt the new set once it has fully validated, so a typo
             # leaves the last good registry serving instead of emptying it.
-            self._types = parse(data)
+            try:
+                with self.path.open("rb") as fh:
+                    self._types = parse(tomllib.load(fh))
+            except (tomllib.TOMLDecodeError, RegistryError, OSError) as exc:
+                if not self._types:
+                    raise
+                # Remember the bad mtime so the poll does not re-parse (and
+                # re-log) the same broken file every few seconds.
+                print(f"clique: {self.path} is invalid, keeping the last good registry: {exc}", file=sys.stderr)
             self._mtime = mtime
         return self._types
 

@@ -668,6 +668,10 @@ class Store:
 
     def _load(self) -> None:
         raw: dict = {}
+        #: Set when state.json was unreadable and the backup loaded instead. The
+        #: next write then replaces the corrupt primary without rotating it over
+        #: the only good backup.
+        self._keep_backup = False
         for candidate in (self.path, self.path.with_suffix(".json.bak")):
             try:
                 raw = json.loads(candidate.read_text())
@@ -690,6 +694,7 @@ class Store:
                 )
                 if not isinstance(raw.get("settings", {}), dict):
                     raise ValueError("settings is not an object")
+                self._keep_backup = candidate != self.path and self.path.exists()
                 break
             except FileNotFoundError:
                 continue
@@ -780,9 +785,10 @@ class Store:
             handle.write(json.dumps(payload, indent=2))
             handle.flush()
             os.fsync(handle.fileno())
-        if self.path.exists():
+        if self.path.exists() and not self._keep_backup:
             self.path.replace(self.path.with_suffix(".json.bak"))
         tmp.replace(self.path)
+        self._keep_backup = False
         # An existing file keeps its old mode through a rename, so tighten any
         # state.json written by a version that did not know better.
         with contextlib.suppress(OSError):

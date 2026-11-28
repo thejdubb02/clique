@@ -52,7 +52,7 @@ def check_llm_redirect() -> bool:
 
     srv = http.server.HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    guard, llm._guard_url = llm._guard_url, lambda url: None  # loopback is the test fixture
+    guard, llm._guard_url = llm._guard_url, lambda _url: None  # loopback is the test fixture
     profile = {"kind": "openai", "base_url": f"http://127.0.0.1:{srv.server_port}/start", "model": "m", "key": "k"}
     orig = llm._request_for
     llm._request_for = lambda p, m, t: (profile["base_url"], {}, {})
@@ -74,7 +74,7 @@ def check_body_413() -> bool:
     errors: list[object] = []
 
     class S(app.Server):
-        def handle_error(self, request, client_address):
+        def handle_error(self, _request, client_address):
             errors.append(client_address)
 
     saved = (app.Handler.panel if hasattr(app.Handler, "panel") else None, app.Handler._host_ok, app.Handler._may_write)
@@ -135,7 +135,7 @@ def _rollback_run(fail: str) -> list[str]:
 
     gitinfo.repo_root = lambda c: c
     gitinfo.add_worktree = lambda _r, _b: (wt, "")
-    gitinfo.worktree_setup = boom if fail == "setup" else (lambda r, m: None)
+    gitinfo.worktree_setup = boom if fail == "setup" else (lambda _r, m: None)
     gitinfo.remove_worktree = lambda p: log.append("rmworktree")
     tmux.bootstrap = lambda: None
     tmux.create = make_tmux
@@ -170,7 +170,7 @@ def check_write_chmod_failure_cleans_up() -> bool:
     (d / "f.txt").write_text("a")
     real = files.os.fchmod
 
-    def boom(fd, mode):
+    def boom(_fd, mode):
         raise OSError("no chmod")
 
     files.os.fchmod = boom
@@ -326,7 +326,7 @@ def check_llm_response_cap() -> bool:
     srv = http.server.HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     guard, orig = llm._guard_url, llm._request_for
-    llm._guard_url = lambda url: None
+    llm._guard_url = lambda _url: None
     llm._request_for = lambda p, m, t: (f"http://127.0.0.1:{srv.server_port}/", {}, {})
     try:
         llm.complete({"kind": "openai"}, [{"role": "user", "content": "x"}])
@@ -393,6 +393,58 @@ def check_store_bad_settings_uses_backup() -> bool:
     return [f.name for f in st.folders] == ["Bak"]
 
 
+def check_store_corrupt_primary_keeps_backup() -> bool:
+    import json
+
+    d = Path(tempfile.mkdtemp())
+    bak = d / "state.json.bak"
+    (d / "state.json").write_text("{trunc")
+    bak.write_text(json.dumps({"folders": [{"id": "f", "name": "Bak", "color": "#000", "match": []}]}))
+    st = store.Store(d / "state.json")
+    st.save()  # first write after recovery must not rotate the corrupt file over the good backup
+    kept = [f["name"] for f in json.loads(bak.read_text())["folders"]] == ["Bak"]
+    st.folders[0].name = "Two"
+    st.save()
+    st.save()  # rotation resumes: the backup is the last good primary again
+    rotated = json.loads(bak.read_text())["folders"][0]["name"] == "Two"
+    return kept and rotated
+
+
+def check_registry_bad_edit_keeps_last_good() -> bool:
+    import os
+
+    from clique import registry
+
+    d = Path(tempfile.mkdtemp())
+    path = d / "clis.toml"
+    path.write_text((ROOT / "clique" / "config" / "clis.toml").read_text())
+    reg = registry.Registry(path)
+    good = len(reg.types())
+    loads = []
+    real_load = registry.tomllib.load
+    registry.tomllib.load = lambda fh: loads.append(1) or real_load(fh)
+    try:
+        for bad, stamp in (("[cli.broken", 1_000), ("cli = 5", 2_000)):
+            path.write_text(bad)
+            os.utime(path, (stamp, stamp))
+            if len(reg.types()) != good or len(reg.types()) != good:
+                return False
+        reparsed = len(loads) != 2  # one parse per bad edit, not one per poll
+        path.write_text('[cli.one]\nlabel = "One"\ncommand = "true"\n')
+        os.utime(path, (3_000, 3_000))
+        reloaded = list(reg.types()) == ["one"]
+    finally:
+        registry.tomllib.load = real_load
+    fresh = registry.Registry(d / "clis.toml")
+    path.write_text("[cli.broken")
+    try:
+        fresh.types()
+        first_raises = False
+    except (registry.RegistryError, ValueError):  # TOMLDecodeError is a ValueError, as callers expect
+        first_raises = True
+    return not reparsed and reloaded and first_raises
+
+
 def check_auto_resume_bad_timestamp() -> bool:
     mk = lambda i: SimpleNamespace(id=i, folder="f", cli="c", mux=i, socket=None)  # noqa: E731
     cli = SimpleNamespace(usage={"x": 1}, limited_patterns=[], after_limit="go")
@@ -447,7 +499,8 @@ def main() -> int:
     ok = True
     for fn in (check_llm_redirect, check_body_413, check_write_temp_unique, check_write_chmod_failure_cleans_up, check_create_rollback,
                check_upload_symlink_swap, check_share_cleanup_contained, check_login_throttle, check_llm_response_cap,
-               check_body_must_be_object, check_store_bad_shape_uses_backup, check_store_bad_settings_uses_backup, check_auto_resume_bad_timestamp,
+               check_body_must_be_object, check_store_bad_shape_uses_backup, check_store_bad_settings_uses_backup,
+               check_store_corrupt_primary_keeps_backup, check_registry_bad_edit_keeps_last_good, check_auto_resume_bad_timestamp,
                check_diff_reads_bounded):
         try:
             good = fn()
